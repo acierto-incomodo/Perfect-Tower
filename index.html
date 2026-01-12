@@ -3,7 +3,7 @@
 
 <head>
     <meta charset="UTF-8">
-    <title>The Perfect Tower Clone v2.2 - Boss Update</title>
+    <title>The Perfect Tower Clone v2.4 - Encyclopedia & Debug</title>
     <style>
         /* --- ESTILOS --- */
         body {
@@ -90,12 +90,13 @@
             transition: all 0.2s;
             text-align: left;
             margin-bottom: 5px;
+            width: 100%;
         }
 
         button:hover:not(:disabled) { background: #34495e; transform: translateX(2px); }
         button:disabled { opacity: 0.5; cursor: not-allowed; }
 
-        #btn-skip { background: #d32f2f; text-align: center; font-weight: bold; display: none; width: 100%; margin-bottom: 10px;}
+        #btn-skip { background: #d32f2f; text-align: center; font-weight: bold; display: none; margin-bottom: 10px;}
 
         .cost-tag { float: right; color: #aaa; }
 
@@ -103,10 +104,40 @@
         .health-fill { height: 100%; background: #ff4444; width: 100%; transition: width 0.3s ease; }
         
         #boss-warning { color: #ff4444; font-weight: bold; display: none; text-shadow: 0 0 5px red; }
+
+        /* Menu Debug */
+        #debug-menu {
+            position: absolute;
+            top: 50%; left: 50%;
+            transform: translate(-50%, -50%);
+            background: #333;
+            padding: 20px;
+            border: 2px solid #00d2ff;
+            z-index: 1000;
+            display: none;
+            flex-direction: column;
+            gap: 10px;
+            box-shadow: 0 0 20px rgba(0,0,0,0.8);
+        }
+        #debug-menu input { background: #111; color: #fff; border: 1px solid #555; padding: 5px; }
+
+        /* Encyclopedia */
+        .ency-item { border-left: 3px solid #00d2ff; padding-left: 10px; margin-bottom: 10px; }
+        .boss-color { border-left-color: #ff4444; }
     </style>
 </head>
 
 <body>
+
+    <div id="debug-menu">
+        <h3>MODO DEBUG</h3>
+        <label>Recursos:</label>
+        <input type="number" id="db-res">
+        <label>Ronda Actual:</label>
+        <input type="number" id="db-wave">
+        <button onclick="applyDebug()" style="text-align:center">APLICAR Y CERRAR</button>
+        <button onclick="closeDebug()" style="text-align:center; background:#555">CANCELAR</button>
+    </div>
 
     <div id="game-container">
         <canvas id="gameCanvas"></canvas>
@@ -141,6 +172,10 @@
             Rango <span id="lvl-range">v1</span>
             <span class="cost-tag" id="cost-range">20</span>
         </button>
+        <button id="btn-health" onclick="upgrade('maxHp')">
+            Salud Máx <span id="lvl-health">v1</span>
+            <span class="cost-tag" id="cost-health">25</span>
+        </button>
 
         <h3>Estadísticas</h3>
         <div class="stat-box">
@@ -150,11 +185,24 @@
             <div class="stat-row"><span>Daño/Disparo:</span> <span id="stat-dmg" class="highlight">1</span></div>
             <div class="stat-row"><span>Cadencia:</span> <span id="stat-speed" class="highlight">1.0s</span></div>
             <div class="stat-row"><span>Kills Totales:</span> <span id="stat-kills" class="highlight">0</span></div>
-            <div class="stat-row"><span>Daño Total:</span> <span id="stat-total-dmg" class="highlight">0</span></div>
+        </div>
+
+        <h3>Enemigos Detectados</h3>
+        <div class="stat-box" id="encyclopedia">
+            <div class="ency-item">
+                <div class="stat-row"><strong>Soldado Común</strong></div>
+                <div class="stat-row">Vida: <span id="en-hp">0</span></div>
+                <div class="stat-row">Daño: <span class="highlight">10</span></div>
+            </div>
+            <div class="ency-item boss-color">
+                <div class="stat-row"><strong style="color:#ff4444">Jefe de Escuadrón</strong></div>
+                <div class="stat-row">Vida: <span id="boss-hp">0</span></div>
+                <div class="stat-row">Daño: <span class="highlight">50</span></div>
+            </div>
         </div>
 
         <div style="margin-top:auto; font-size: 0.7em; color: #555; text-align: center;">
-            The Perfect Tower Clone v2.2<br>Progreso guardado
+            The Perfect Tower Clone v2.4 <!-- Escribe "debug" para trucos -->
         </div>
     </div>
 
@@ -191,45 +239,63 @@
             baseAtkSpeed: 1000,
             atkSpeed: 1000,
             lastShot: 0,
-            level: { damage: 1, atkSpeed: 1, range: 1 },
-            cost: { damage: 10, atkSpeed: 15, range: 20 }
+            level: { damage: 1, atkSpeed: 1, range: 1, maxHp: 1 },
+            cost: { damage: 10, atkSpeed: 15, range: 20, maxHp: 25 }
         };
 
         let enemies = [];
         let bullets = [];
-        let particles = [];
         let lastTime = 0;
 
+        // --- SISTEMA DEBUG ---
+        let debugBuffer = "";
+        window.addEventListener('keydown', (e) => {
+            debugBuffer += e.key.toLowerCase();
+            if (debugBuffer.includes("debug")) {
+                openDebug();
+                debugBuffer = "";
+            }
+            if (debugBuffer.length > 10) debugBuffer = debugBuffer.substring(1);
+        });
+
+        function openDebug() {
+            document.getElementById('db-res').value = Math.floor(game.resources);
+            document.getElementById('db-wave').value = game.wave;
+            document.getElementById('debug-menu').style.display = 'flex';
+        }
+
+        function closeDebug() { document.getElementById('debug-menu').style.display = 'none'; }
+
+        function applyDebug() {
+            game.resources = parseInt(document.getElementById('db-res').value);
+            game.wave = parseInt(document.getElementById('db-wave').value);
+            enemies = [];
+            game.state = GAME_STATE.IDLE;
+            game.waveTimer = 3000;
+            updateUI();
+            closeDebug();
+        }
+
         function loadGame() {
-            const save = localStorage.getItem('tpt2_clone_save_v2');
+            const save = localStorage.getItem('tpt2_clone_save_v2.4');
             if (save) {
                 const data = JSON.parse(save);
-                game.resources = data.resources || 0;
-                game.wave = data.wave || 1;
-                game.totalKills = data.totalKills || 0;
-                game.totalDamageDealt = data.totalDamageDealt || 0;
-                tower.level = data.level || tower.level;
-                tower.cost = data.cost || tower.cost;
+                game = data.game;
+                tower = data.tower;
                 recalculateStats();
             }
         }
 
         function saveGame() {
-            const data = {
-                resources: game.resources,
-                wave: game.wave,
-                totalKills: game.totalKills,
-                totalDamageDealt: game.totalDamageDealt,
-                level: tower.level,
-                cost: tower.cost
-            };
-            localStorage.setItem('tpt2_clone_save_v2', JSON.stringify(data));
+            localStorage.setItem('tpt2_clone_save_v2.4', JSON.stringify({game, tower}));
         }
 
         function recalculateStats() {
-            tower.damage = 1 * tower.level.damage;
+            tower.damage = tower.level.damage;
             tower.range = 150 + (tower.level.range - 1) * 10;
             tower.atkSpeed = tower.baseAtkSpeed * Math.pow(0.85, tower.level.atkSpeed - 1);
+            tower.maxHp = 100 + (tower.level.maxHp - 1) * 50;
+            if (tower.hp > tower.maxHp) tower.hp = tower.maxHp;
             updateUI();
         }
 
@@ -239,16 +305,15 @@
                 const radius = Math.max(canvas.width, canvas.height) / 1.5;
                 this.x = tower.x + Math.cos(angle) * radius;
                 this.y = tower.y + Math.sin(angle) * radius;
-                
                 this.isBoss = isBoss;
                 
                 if (this.isBoss) {
-                    this.hp = (10 + (game.wave * 5)) * 5; // Mucha más vida
+                    this.hp = (10 + (game.wave * 5)) * 5;
                     this.maxHp = this.hp;
-                    this.speed = 0.2 + (game.wave * 0.01); // Muy lento
-                    this.size = 40; // Gigante
-                    this.color = '#ff0000';
-                    this.value = (1 + Math.floor(game.wave / 5)) * 10; // Mucho más dinero
+                    this.speed = 0.2 + (game.wave * 0.005);
+                    this.size = 40;
+                    this.color = '#ff4444';
+                    this.value = game.wave * 5;
                 } else {
                     this.hp = 1 + (game.wave * 1.2);
                     this.maxHp = this.hp;
@@ -273,23 +338,16 @@
                 }
             }
             draw() {
-                // Sombra o brillo para jefes
-                if(this.isBoss) {
-                    ctx.shadowBlur = 15;
-                    ctx.shadowColor = "red";
-                }
-                
+                if(this.isBoss) { ctx.shadowBlur = 15; ctx.shadowColor = "red"; }
                 ctx.fillStyle = this.color;
                 ctx.fillRect(this.x - this.size / 2, this.y - this.size / 2, this.size, this.size);
                 ctx.shadowBlur = 0;
 
-                // BARRA DE VIDA DEL ENEMIGO
                 const barW = this.size * 1.5;
-                const barH = 4;
-                ctx.fillStyle = '#441111';
-                ctx.fillRect(this.x - barW/2, this.y - this.size/2 - 10, barW, barH);
-                ctx.fillStyle = this.isBoss ? '#ff0000' : '#00ff00';
-                ctx.fillRect(this.x - barW/2, this.y - this.size/2 - 10, barW * (this.hp / this.maxHp), barH);
+                ctx.fillStyle = '#411';
+                ctx.fillRect(this.x - barW/2, this.y - this.size/2 - 10, barW, 4);
+                ctx.fillStyle = this.isBoss ? '#f00' : '#0f0';
+                ctx.fillRect(this.x - barW/2, this.y - this.size/2 - 10, barW * (this.hp / this.maxHp), 4);
             }
         }
 
@@ -297,8 +355,7 @@
             constructor(target) {
                 this.x = tower.x; this.y = tower.y;
                 this.speed = 12; this.active = true;
-                const dx = target.x - this.x;
-                const dy = target.y - this.y;
+                const dx = target.x - this.x, dy = target.y - this.y;
                 const dist = Math.sqrt(dx * dx + dy * dy);
                 this.vx = (dx / dist) * this.speed;
                 this.vy = (dy / dist) * this.speed;
@@ -310,40 +367,23 @@
                     if (!this.active || e.hp <= 0) return;
                     const dist = Math.sqrt((e.x - this.x) ** 2 + (e.y - this.y) ** 2);
                     if (dist < e.size/2 + 5) {
-                        const actualDamage = Math.min(e.hp, tower.damage);
                         e.hp -= tower.damage;
-                        game.totalDamageDealt += actualDamage;
+                        game.totalDamageDealt += tower.damage;
                         this.active = false;
-                        if (e.hp <= 0) {
-                            game.resources += e.value;
-                            game.totalKills++;
-                            updateUI();
-                        }
+                        if (e.hp <= 0) { game.resources += e.value; game.totalKills++; updateUI(); }
                     }
                 });
             }
-            draw() {
-                ctx.fillStyle = '#fff';
-                ctx.beginPath(); ctx.arc(this.x, this.y, 3, 0, Math.PI * 2); ctx.fill();
-            }
+            draw() { ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(this.x, this.y, 3, 0, Math.PI * 2); ctx.fill(); }
         }
 
         function startWave() {
             if (game.state === GAME_STATE.PLAYING) return;
             game.state = GAME_STATE.PLAYING;
-            
-            const isBossWave = game.wave % 10 === 0;
-            
-            if (isBossWave) {
-                game.enemiesToSpawn = 1; // Solo el jefe
-                document.getElementById('boss-warning').style.display = 'block';
-            } else {
-                game.enemiesToSpawn = 4 + Math.floor(game.wave * 0.6);
-                document.getElementById('boss-warning').style.display = 'none';
-            }
-            
+            const isBoss = game.wave % 10 === 0;
+            game.enemiesToSpawn = isBoss ? 1 : 4 + Math.floor(game.wave * 0.6);
             document.getElementById('btn-skip').style.display = 'none';
-            document.getElementById('wave-title').innerText = isBossWave ? "¡RONDA DE JEFE!" : "RONDA " + game.wave;
+            document.getElementById('boss-warning').style.display = isBoss ? 'block' : 'none';
         }
 
         function endWave() {
@@ -356,10 +396,14 @@
         }
 
         function gameOver() {
-            alert("Torre destruida. Reparando...");
-            tower.hp = tower.maxHp;
-            game.wave = Math.max(1, game.wave - 1);
+            alert("TORRE DESTRUIDA. Volviendo a la Ronda 1.");
+            game.wave = 1;
+            game.resources = 0;
+            tower.hp = 100;
+            tower.level = { damage: 1, atkSpeed: 1, range: 1, maxHp: 1 };
+            tower.cost = { damage: 10, atkSpeed: 15, range: 20, maxHp: 25 };
             enemies = [];
+            recalculateStats();
             endWave();
         }
 
@@ -380,21 +424,18 @@
             } else {
                 let interval = Math.max(600, 5000 - (game.wave * 300));
                 if (game.enemiesToSpawn > 0 && timestamp - game.spawnTimer > interval) {
-                    const isBossWave = game.wave % 10 === 0;
-                    enemies.push(new Enemy(isBossWave));
+                    enemies.push(new Enemy(game.wave % 10 === 0));
                     game.enemiesToSpawn--;
                     game.spawnTimer = timestamp;
                 }
                 if (game.enemiesToSpawn === 0 && enemies.length === 0) endWave();
-                
                 if (timestamp - tower.lastShot > tower.atkSpeed) {
                     let target = enemies.find(e => Math.sqrt((e.x-tower.x)**2 + (e.y-tower.y)**2) < tower.range);
                     if (target) { bullets.push(new Bullet(target)); tower.lastShot = timestamp; }
                 }
             }
 
-            // Rango y Torre
-            ctx.strokeStyle = 'rgba(0, 210, 255, 0.2)';
+            ctx.strokeStyle = 'rgba(0, 210, 255, 0.1)';
             ctx.beginPath(); ctx.arc(tower.x, tower.y, tower.range, 0, Math.PI * 2); ctx.stroke();
             ctx.fillStyle = '#00d2ff';
             ctx.beginPath(); ctx.arc(tower.x, tower.y, 10, 0, Math.PI * 2); ctx.fill();
@@ -405,35 +446,36 @@
             bullets.forEach(b => { b.update(); b.draw(); });
 
             document.getElementById('enemies-count').innerText = enemies.length + game.enemiesToSpawn;
+            document.getElementById('wave-title').innerText = "RONDA " + game.wave;
             requestAnimationFrame(loop);
         }
 
         function updateUI() {
             document.getElementById('resources').innerText = Math.floor(game.resources);
-            document.getElementById('lvl-dmg').innerText = `v${tower.level.damage}`;
-            document.getElementById('cost-dmg').innerText = tower.cost.damage;
-            document.getElementById('lvl-aspd').innerText = `v${tower.level.atkSpeed}`;
-            document.getElementById('cost-aspd').innerText = tower.cost.atkSpeed;
-            document.getElementById('lvl-range').innerText = `v${tower.level.range}`;
-            document.getElementById('cost-range').innerText = tower.cost.range;
+            ['dmg', 'aspd', 'range', 'health'].forEach(id => {
+                let key = id === 'health' ? 'maxHp' : id;
+                document.getElementById(`lvl-${id}`).innerText = `v${tower.level[key]}`;
+                document.getElementById(`cost-${id}`).innerText = tower.cost[key];
+                document.getElementById(`btn-${id}`).disabled = game.resources < tower.cost[key];
+            });
 
             document.getElementById('hp-text').innerText = `${Math.ceil(tower.hp)} / ${tower.maxHp}`;
             document.getElementById('hp-fill').style.width = (tower.hp / tower.maxHp * 100) + '%';
             document.getElementById('stat-dmg').innerText = tower.damage;
             document.getElementById('stat-speed').innerText = (tower.atkSpeed / 1000).toFixed(2) + 's';
             document.getElementById('stat-kills').innerText = game.totalKills;
-            document.getElementById('stat-total-dmg').innerText = Math.floor(game.totalDamageDealt);
 
-            document.getElementById('btn-dmg').disabled = game.resources < tower.cost.damage;
-            document.getElementById('btn-aspd').disabled = game.resources < tower.cost.atkSpeed;
-            document.getElementById('btn-range').disabled = game.resources < tower.cost.range;
+            // Update Encyclopedia
+            document.getElementById('en-hp').innerText = (1 + (game.wave * 1.2)).toFixed(1);
+            document.getElementById('boss-hp').innerText = ((10 + (game.wave * 5)) * 5).toFixed(0);
         }
 
         function upgrade(type) {
             if (game.resources >= tower.cost[type]) {
                 game.resources -= tower.cost[type];
                 tower.level[type]++;
-                tower.cost[type] = Math.floor(tower.cost[type] * 1.5);
+                if(type === 'maxHp') tower.hp += 50; // Curar un poco al mejorar
+                tower.cost[type] = Math.floor(tower.cost[type] * 1.6);
                 recalculateStats();
                 saveGame();
             }
@@ -443,5 +485,4 @@
         requestAnimationFrame(loop);
     </script>
 </body>
-
 </html>
