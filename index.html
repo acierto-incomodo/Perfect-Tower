@@ -1,0 +1,567 @@
+<!DOCTYPE html>
+<html lang="es">
+
+<head>
+    <meta charset="UTF-8">
+    <title>Clon TPT2 - v2.0</title>
+    <style>
+        /* --- ESTILOS --- */
+        body {
+            background-color: #121212;
+            color: #e0e0e0;
+            font-family: 'Consolas', 'Courier New', monospace;
+            /* Fuente más "hacker/juego" */
+            display: flex;
+            height: 100vh;
+            margin: 0;
+            overflow: hidden;
+            user-select: none;
+        }
+
+        #game-container {
+            position: relative;
+            flex: 3;
+            background: #050505;
+            border-right: 4px solid #333;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+        }
+
+        /* HUD dentro del juego */
+        #hud-overlay {
+            position: absolute;
+            top: 20px;
+            width: 100%;
+            text-align: center;
+            pointer-events: none;
+            /* Dejar pasar clicks al canvas */
+        }
+
+        .timer-bar {
+            width: 50%;
+            height: 10px;
+            background: #333;
+            margin: 0 auto;
+            border-radius: 5px;
+            overflow: hidden;
+        }
+
+        .timer-fill {
+            height: 100%;
+            background: #00d2ff;
+            width: 0%;
+            transition: width 0.1s linear;
+        }
+
+        canvas {
+            display: block;
+            width: 100%;
+            height: 100%;
+        }
+
+        #ui-panel {
+            flex: 1;
+            padding: 20px;
+            background: #1e1e1e;
+            display: flex;
+            flex-direction: column;
+            gap: 15px;
+            box-shadow: -5px 0 15px rgba(0, 0, 0, 0.5);
+        }
+
+        h2 {
+            margin-top: 0;
+            color: #00d2ff;
+            text-shadow: 0 0 10px rgba(0, 210, 255, 0.5);
+        }
+
+        .stat-box {
+            background: #2a2a2a;
+            padding: 15px;
+            border-radius: 8px;
+            border: 1px solid #333;
+        }
+
+        .stat-row {
+            display: flex;
+            justify-content: space-between;
+            margin-bottom: 5px;
+        }
+
+        .currency {
+            color: #ffd700;
+            font-weight: bold;
+        }
+
+        button {
+            padding: 12px;
+            background: #2c3e50;
+            color: white;
+            border: 1px solid #444;
+            cursor: pointer;
+            border-radius: 4px;
+            font-size: 13px;
+            transition: all 0.2s;
+            text-align: left;
+            position: relative;
+        }
+
+        button:hover:not(:disabled) {
+            background: #34495e;
+            transform: translateX(2px);
+        }
+
+        button:disabled {
+            opacity: 0.5;
+            cursor: not-allowed;
+        }
+
+        /* Botón especial para saltar espera */
+        #btn-skip {
+            background: #d32f2f;
+            text-align: center;
+            font-weight: bold;
+            display: none;
+            /* Se oculta si no estamos esperando */
+        }
+
+        #btn-skip:hover {
+            background: #b71c1c;
+            transform: scale(1.02);
+        }
+
+        .cost-tag {
+            float: right;
+            color: #aaa;
+        }
+    </style>
+</head>
+
+<body>
+
+    <div id="game-container">
+        <canvas id="gameCanvas"></canvas>
+        <div id="hud-overlay">
+            <h1 id="wave-title">RONDA 1</h1>
+            <div id="wave-status">Preparando enemigos...</div>
+            <br>
+            <div class="timer-bar">
+                <div id="timer-fill" class="timer-fill"></div>
+            </div>
+        </div>
+    </div>
+
+    <div id="ui-panel">
+        <h2>TOWER CONTROL</h2>
+
+        <div class="stat-box">
+            <div class="stat-row"><span>Recursos:</span> <span id="resources" class="currency">0</span></div>
+            <div class="stat-row"><span>Enemigos Vivos:</span> <span id="enemies-count">0</span></div>
+        </div>
+
+        <button id="btn-skip" onclick="startWave()">¡EMPEZAR RONDA YA!</button>
+
+        <h3>Mejoras de Torre</h3>
+        <button id="btn-dmg" onclick="upgrade('damage')">
+            Daño <span id="lvl-dmg">v1</span>
+            <span class="cost-tag" id="cost-dmg">10</span>
+        </button>
+        <button id="btn-aspd" onclick="upgrade('atkSpeed')">
+            Velocidad <span id="lvl-aspd">v1</span>
+            <span class="cost-tag" id="cost-aspd">15</span>
+        </button>
+        <button id="btn-range" onclick="upgrade('range')">
+            Rango <span id="lvl-range">v1</span>
+            <span class="cost-tag" id="cost-range">20</span>
+        </button>
+
+        <div style="margin-top:auto; font-size: 0.8em; color: #666; text-align: center;">
+            Juego guardado automáticamente
+        </div>
+    </div>
+
+    <script>
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+
+        // Ajustar canvas
+        function resize() {
+            canvas.width = document.getElementById('game-container').clientWidth;
+            canvas.height = document.getElementById('game-container').clientHeight;
+        }
+        window.addEventListener('resize', resize);
+        resize();
+
+        // --- ESTADO DEL JUEGO ---
+        const GAME_STATE = {
+            IDLE: 0,      // Esperando entre rondas
+            PLAYING: 1,   // Enemigos apareciendo/vivos
+            GAMEOVER: 2
+        };
+
+        let game = {
+            resources: 0,
+            wave: 1,
+            state: GAME_STATE.IDLE,
+            waveTimer: 5000, // 5 segundos de descanso entre rondas
+            enemiesToSpawn: 0,
+            spawnTimer: 0
+        };
+
+        // Configuración inicial de la torre
+        let tower = {
+            x: 0, y: 0, // Se calcula en el loop
+            damage: 1,
+            range: 150,
+            baseAtkSpeed: 1000,
+            atkSpeed: 1000,
+            lastShot: 0,
+            level: { damage: 1, atkSpeed: 1, range: 1 },
+            cost: { damage: 10, atkSpeed: 15, range: 20 }
+        };
+
+        let enemies = [];
+        let bullets = [];
+        let particles = [];
+
+        // --- CARGAR GUARDADO (LocalStorage) ---
+        function loadGame() {
+            const save = localStorage.getItem('tpt2_clone_save');
+            if (save) {
+                const data = JSON.parse(save);
+                game.resources = data.resources || 0;
+                game.wave = data.wave || 1;
+                tower.level = data.level || tower.level;
+                tower.cost = data.cost || tower.cost;
+
+                // Recalcular stats basados en niveles
+                tower.damage = 1 + (tower.level.damage - 1); // +1 dmg por nivel
+                tower.range = 150 + (tower.level.range - 1) * 10;
+                tower.atkSpeed = tower.baseAtkSpeed * Math.pow(0.9, tower.level.atkSpeed - 1);
+            }
+        }
+
+        function saveGame() {
+            const data = {
+                resources: game.resources,
+                wave: game.wave,
+                level: tower.level,
+                cost: tower.cost
+            };
+            localStorage.setItem('tpt2_clone_save', JSON.stringify(data));
+        }
+
+        // Guardar cada 5 segundos
+        setInterval(saveGame, 5000);
+
+        // --- CLASES ---
+        class Enemy {
+            constructor() {
+                // Aparecer lejos de la torre (borde pantalla)
+                const angle = Math.random() * Math.PI * 2;
+                const radius = Math.max(canvas.width, canvas.height) / 1.5;
+
+                this.x = tower.x + Math.cos(angle) * radius;
+                this.y = tower.y + Math.sin(angle) * radius;
+
+                // Dificultad "tranquila" al inicio
+                // HP: Base 2 + 1 por ronda
+                this.hp = 2 + (game.wave * 1.5);
+                this.maxHp = this.hp;
+
+                // Velocidad muy baja al principio (0.5), sube lento
+                this.speed = 0.5 + (game.wave * 0.05);
+
+                this.size = 12;
+                this.color = `hsl(${game.wave * 10}, 70%, 50%)`; // Color cambia por ronda
+                this.value = 1 + Math.floor(game.wave / 5); // Oro que da
+            }
+
+            update() {
+                const dx = tower.x - this.x;
+                const dy = tower.y - this.y;
+                const dist = Math.sqrt(dx * dx + dy * dy);
+
+                // Mover
+                this.x += (dx / dist) * this.speed;
+                this.y += (dy / dist) * this.speed;
+
+                // Game Over si tocan la torre (en este prototipo reinicia la ronda)
+                if (dist < 20) {
+                    resetWave();
+                }
+            }
+
+            draw() {
+                ctx.fillStyle = this.color;
+                ctx.fillRect(this.x - this.size / 2, this.y - this.size / 2, this.size, this.size);
+
+                // Barra de vida
+                const hpPct = this.hp / this.maxHp;
+                ctx.fillStyle = 'red';
+                ctx.fillRect(this.x - 6, this.y - 10, 12, 3);
+                ctx.fillStyle = '#0f0';
+                ctx.fillRect(this.x - 6, this.y - 10, 12 * hpPct, 3);
+            }
+        }
+
+        class Bullet {
+            constructor(target) {
+                this.x = tower.x;
+                this.y = tower.y;
+                this.speed = 12; // Bala rápida
+                this.target = target;
+                this.active = true;
+
+                // Predicción simple (dispara a donde está el enemigo ahora)
+                const dx = target.x - this.x;
+                const dy = target.y - this.y;
+                const dist = Math.sqrt(dx * dx + dy * dy);
+                this.vx = (dx / dist) * this.speed;
+                this.vy = (dy / dist) * this.speed;
+            }
+
+            update() {
+                this.x += this.vx;
+                this.y += this.vy;
+
+                // Limpieza fuera de pantalla
+                if (this.x < 0 || this.x > canvas.width || this.y < 0 || this.y > canvas.height) this.active = false;
+
+                // Colisión
+                enemies.forEach(e => {
+                    if (!this.active) return;
+                    const dx = e.x - this.x;
+                    const dy = e.y - this.y;
+                    if (Math.sqrt(dx * dx + dy * dy) < e.size + 5) {
+                        e.hp -= tower.damage;
+                        this.active = false;
+                        createParticles(e.x, e.y, '#fff', 3);
+
+                        if (e.hp <= 0) {
+                            game.resources += e.value;
+                            updateUI();
+                        }
+                    }
+                });
+            }
+
+            draw() {
+                ctx.save();
+                ctx.shadowBlur = 10;
+                ctx.shadowColor = "yellow";
+                ctx.fillStyle = '#fff';
+                ctx.beginPath();
+                ctx.arc(this.x, this.y, 4, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.restore();
+            }
+        }
+
+        function createParticles(x, y, color, amount) {
+            for (let i = 0; i < amount; i++) {
+                particles.push({
+                    x, y,
+                    vx: (Math.random() - 0.5) * 4,
+                    vy: (Math.random() - 0.5) * 4,
+                    life: 1.0, color
+                });
+            }
+        }
+
+        // --- LÓGICA DE RONDAS ---
+        function startWave() {
+            if (game.state === GAME_STATE.PLAYING) return;
+
+            game.state = GAME_STATE.PLAYING;
+            // Formula: Ronda 1 = 5 enemigos. Ronda 10 = 14 enemigos.
+            game.enemiesToSpawn = 5 + Math.floor(game.wave * 0.8);
+
+            document.getElementById('btn-skip').style.display = 'none';
+            document.getElementById('wave-title').innerText = "RONDA " + game.wave;
+            document.getElementById('wave-status').innerText = "¡Defiende la torre!";
+            document.getElementById('timer-fill').style.width = '100%';
+        }
+
+        function endWave() {
+            game.state = GAME_STATE.IDLE;
+            game.wave++;
+            game.waveTimer = 10000; // 10 segundos de descanso (cronómetro)
+            game.spawnTimer = 0;
+
+            document.getElementById('btn-skip').style.display = 'block';
+            document.getElementById('wave-status').innerText = "Descanso / Recargando...";
+            saveGame(); // Guardar al terminar ronda
+        }
+
+        function resetWave() {
+            // Penalización suave: Reiniciar la misma ronda
+            enemies = [];
+            bullets = [];
+            game.state = GAME_STATE.IDLE;
+            game.waveTimer = 3000; // 3 segs para respirar
+            document.getElementById('wave-status').innerText = "¡TORRE DAÑADA! Reiniciando...";
+        }
+
+        // --- GAME LOOP ---
+        let lastTime = 0;
+        function loop(timestamp) {
+            const dt = timestamp - lastTime;
+            lastTime = timestamp;
+
+            // Actualizar posición central (por si cambia tamaño ventana)
+            tower.x = canvas.width / 2;
+            tower.y = canvas.height / 2;
+
+            // Limpiar
+            ctx.fillStyle = '#050505';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+            // Rejilla de fondo (efecto visual)
+            ctx.strokeStyle = '#111';
+            ctx.lineWidth = 1;
+            for (let i = 0; i < canvas.width; i += 50) { ctx.beginPath(); ctx.moveTo(i, 0); ctx.lineTo(i, canvas.height); ctx.stroke(); }
+            for (let i = 0; i < canvas.height; i += 50) { ctx.beginPath(); ctx.moveTo(0, i); ctx.lineTo(canvas.width, i); ctx.stroke(); }
+
+            // --- ESTADOS ---
+            if (game.state === GAME_STATE.IDLE) {
+                // Cuenta atrás
+                game.waveTimer -= dt;
+                let pct = Math.max(0, (game.waveTimer / 10000) * 100);
+                document.getElementById('timer-fill').style.width = pct + '%';
+                document.getElementById('wave-status').innerText = `Siguiente ronda en ${(game.waveTimer / 1000).toFixed(1)}s`;
+
+                if (game.waveTimer <= 0) {
+                    startWave();
+                }
+            }
+            else if (game.state === GAME_STATE.PLAYING) {
+                // ... dentro de: else if (game.state === GAME_STATE.PLAYING) {
+
+                // Spawner Ajustado
+                if (game.enemiesToSpawn > 0) {
+
+                    // --- AQUÍ ESTÁ EL CAMBIO ---
+                    // Antes: 1500ms (1.5 seg). 
+                    // Ahora: 4000ms (4 seg) en ronda 1.
+                    // Se reduce 200ms por cada ronda que pasa.
+                    // Nunca baja de 0.5 segundos (500ms).
+                    let interval = Math.max(500, 5000 - (game.wave * 200));
+
+                    if (timestamp - game.spawnTimer > interval) {
+                        enemies.push(new Enemy());
+                        game.enemiesToSpawn--;
+                        game.spawnTimer = timestamp;
+                    }
+                } else if (enemies.length === 0) {
+                    // Ronda completada
+                    endWave();
+                }
+
+                // ... continua con el disparo de la torre
+
+                // Disparo Torre
+                if (timestamp - tower.lastShot > tower.atkSpeed) {
+                    // Buscar más cercano
+                    let target = null;
+                    let minDist = tower.range;
+                    enemies.forEach(e => {
+                        const d = Math.sqrt((e.x - tower.x) ** 2 + (e.y - tower.y) ** 2);
+                        if (d < minDist) { minDist = d; target = e; }
+                    });
+
+                    if (target) {
+                        bullets.push(new Bullet(target));
+                        tower.lastShot = timestamp;
+                    }
+                }
+            }
+
+            // --- DIBUJAR Y ACTUALIZAR ---
+
+            // Dibujar Torre
+            ctx.save();
+            ctx.shadowBlur = 20;
+            ctx.shadowColor = "#00d2ff";
+            ctx.fillStyle = '#00d2ff';
+            ctx.beginPath();
+            ctx.arc(tower.x, tower.y, 10, 0, Math.PI * 2);
+            ctx.fill();
+            // Rango
+            ctx.shadowBlur = 0;
+            ctx.strokeStyle = 'rgba(0, 210, 255, 0.1)';
+            ctx.beginPath();
+            ctx.arc(tower.x, tower.y, tower.range, 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.restore();
+
+            // Entidades
+            enemies = enemies.filter(e => e.hp > 0);
+            enemies.forEach(e => { e.update(); e.draw(); });
+
+            bullets = bullets.filter(b => b.active);
+            bullets.forEach(b => { b.update(); b.draw(); });
+
+            particles.forEach((p, index) => {
+                p.x += p.vx; p.y += p.vy; p.life -= 0.05;
+                ctx.fillStyle = `rgba(255, 255, 255, ${p.life})`;
+                ctx.fillRect(p.x, p.y, 2, 2);
+                if (p.life <= 0) particles.splice(index, 1);
+            });
+
+            // HUD texto
+            document.getElementById('enemies-count').innerText = enemies.length + game.enemiesToSpawn;
+
+            requestAnimationFrame(loop);
+        }
+
+        // --- INTERFAZ ---
+        function updateUI() {
+            document.getElementById('resources').innerText = Math.floor(game.resources);
+
+            const btnDmg = document.getElementById('btn-dmg');
+            document.getElementById('lvl-dmg').innerText = `(Nv.${tower.level.damage})`;
+            document.getElementById('cost-dmg').innerText = tower.cost.damage;
+            btnDmg.disabled = game.resources < tower.cost.damage;
+
+            const btnAspd = document.getElementById('btn-aspd');
+            document.getElementById('lvl-aspd').innerText = `(Nv.${tower.level.atkSpeed})`;
+            document.getElementById('cost-aspd').innerText = tower.cost.atkSpeed;
+            btnAspd.disabled = game.resources < tower.cost.atkSpeed;
+
+            const btnRange = document.getElementById('btn-range');
+            document.getElementById('lvl-range').innerText = `(Nv.${tower.level.range})`;
+            document.getElementById('cost-range').innerText = tower.cost.range;
+            btnRange.disabled = game.resources < tower.cost.range;
+        }
+
+        function upgrade(type) {
+            if (game.resources >= tower.cost[type]) {
+                game.resources -= tower.cost[type];
+                tower.level[type]++;
+                tower.cost[type] = Math.floor(tower.cost[type] * 1.4);
+
+                // Aplicar stats
+                if (type === 'damage') tower.damage++;
+                if (type === 'range') tower.range += 10;
+                if (type === 'atkSpeed') tower.atkSpeed = tower.baseAtkSpeed * Math.pow(0.9, tower.level.atkSpeed - 1);
+
+                updateUI();
+                saveGame();
+            }
+        }
+
+        // INICIO
+        loadGame();
+        updateUI();
+        requestAnimationFrame(loop);
+
+        // Iniciar en modo espera
+        game.state = GAME_STATE.IDLE;
+        game.waveTimer = 3000;
+
+    </script>
+</body>
+
+</html>
